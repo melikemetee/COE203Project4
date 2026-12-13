@@ -1,0 +1,403 @@
+{
+  "raw_rows": 100000,
+  "final_rows": 99006,
+  "steps": [
+    {
+      "step": 1,
+      "title": "Trim whitespace & standardize missing tokens",
+      "problem": "Leading/trailing spaces and stringified null markers ('', 'nan', 'None', 'NULL') make identical values look different.",
+      "impact": "14,411 cell values carried stray whitespace; e.g. 'PayPal ' and 'PayPal' formed two separate groups.",
+      "fix": "Vectorized str.strip() on every text column, then mapped null-like tokens to NaN.",
+      "nuance": "Real missingness stays NaN. No placeholder text is invented at this stage, so later steps can decide per column whether a value is 'unknown' or really absent.",
+      "code": "obj_cols = df.select_dtypes(include=[\"object\", \"string\"]).columns\ndf[obj_cols] = df[obj_cols].apply(\n    lambda s: s.str.strip().replace({\"\": np.nan, \"nan\": np.nan, \"None\": np.nan, \"NULL\": np.nan})\n)",
+      "examples": [
+        {
+          "raw": "'Coffee '",
+          "clean": "'Coffee'"
+        }
+      ],
+      "rows": 100000,
+      "nulls": {
+        "Transaction_ID": 5018,
+        "Transaction_Date": 4880,
+        "Customer_ID": 4878,
+        "Product_Name": 0,
+        "Quantity": 5019,
+        "Price": 33497,
+        "Payment_Method": 0,
+        "Transaction_Status": 16679
+      }
+    },
+    {
+      "step": 2,
+      "title": "Remove exact duplicate rows",
+      "problem": "The same transaction appears more than once with every field identical.",
+      "impact": "994 exact duplicates (0.99%) would inflate counts and revenue.",
+      "fix": "DataFrame.drop_duplicates() followed by reset_index().",
+      "nuance": "Done BEFORE ID repair on purpose: once missing IDs get synthetic keys, two identical rows would look different and survive.",
+      "code": "df = df.drop_duplicates().reset_index(drop=True)",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 4966,
+        "Transaction_Date": 4821,
+        "Customer_ID": 4830,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521
+      }
+    },
+    {
+      "step": 3,
+      "title": "Repair & validate Transaction_ID",
+      "problem": "Transaction_ID is missing for some rows; IDs could also be mis-formatted or reused for different transactions.",
+      "impact": "4,966 IDs missing; 0 malformed (not 'T<digits>'); 0 rows share an ID with a different row after step 2.",
+      "fix": "Upper-cased, removed inner whitespace, gave missing IDs a deterministic 'SYN_T_<row>' key and kept 'missing_transaction_id' as an audit flag. 'duplicate_id_flag' marks reused real IDs.",
+      "nuance": "The rows are real purchases, so they are kept rather than dropped for lacking an ID. Synthetic keys are marked, so they can never be mistaken for source IDs or joined to other systems. The duplicate-ID check is a validation: it must be 0 here; if it were not, the conflicting rows would need a business rule.",
+      "code": "df[\"missing_transaction_id\"] = df[\"Transaction_ID\"].isna()\ndf[\"Transaction_ID\"] = df[\"Transaction_ID\"].str.upper().str.replace(r\"\\s+\", \"\", regex=True)\nbad_id_fmt = df[\"Transaction_ID\"].notna() & ~df[\"Transaction_ID\"].str.fullmatch(r\"T\\d+\", na=False)\nmissing_tid = df[\"Transaction_ID\"].isna()\ndf.loc[missing_tid, \"Transaction_ID\"] = \"SYN_T_\" + df.index[missing_tid].astype(str)\nreal_ids = df[\"Transaction_ID\"].where(~df[\"missing_transaction_id\"])\ndf[\"duplicate_id_flag\"] = real_ids.notna() & real_ids.duplicated(keep=False)",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 4830,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0
+      }
+    },
+    {
+      "step": 4,
+      "title": "Normalize & validate Customer_ID",
+      "problem": "Customer_ID has missing values and inconsistent casing/whitespace; formats were never verified.",
+      "impact": "4,830 customers missing; 0 IDs do not match 'C' + 3-4 digits.",
+      "fix": "Upper-case + whitespace removal, regex format check, missing -> 'UNKNOWN_CUSTOMER' plus 'customer_missing_flag'.",
+      "nuance": "IDs have both 3- and 4-digit forms (C984 and C4554). Both are valid and zero-padding them would invent customers, so they are not modified. All 'UNKNOWN_CUSTOMER' rows would be wrongly merged into one customer: exclude them from per-customer analysis.",
+      "code": "df[\"customer_missing_flag\"] = df[\"Customer_ID\"].isna()\ndf[\"Customer_ID\"] = df[\"Customer_ID\"].str.upper().str.replace(r\"\\s+\", \"\", regex=True)\nbad_cust = df[\"Customer_ID\"].notna() & ~df[\"Customer_ID\"].str.fullmatch(r\"C\\d{3,4}\", na=False)\ndf[\"Customer_ID\"] = df[\"Customer_ID\"].fillna(\"UNKNOWN_CUSTOMER\")",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0
+      }
+    },
+    {
+      "step": 5,
+      "title": "Parse dates & detect placeholder values",
+      "problem": "Transaction_Date holds calendar-impossible strings and missing values.",
+      "impact": "Only 31,440 of 99,006 rows have a usable date. 62,745 rows (63.4%) carry the placeholders '2023-13-01' (31,512x), '2025-02-30' (31,233x); 4,821 are missing.",
+      "fix": "Strict pd.to_datetime(format='%Y-%m-%d', errors='coerce'); every failure is classified into 'date_status' (valid / sentinel_invalid / other_invalid / missing); unusable dates become NaT and the bucket 'UNKNOWN'.",
+      "nuance": "These are not random typos: a normal valid date appears about 17 times, while each placeholder appears ~31,512 times. They are system defaults meaning 'date unknown'. Repairing them (e.g. clamping 2025-02-30 to 28 Feb) would pile ~30k rows into a single day and fake a spike in the time series, so they are left as NaT and the time-series chart uses only the valid dates, with the share of unknown dates shown separately.",
+      "code": "parsed = pd.to_datetime(df[\"Transaction_Date\"], format=\"%Y-%m-%d\", errors=\"coerce\")\nunparsable = df[\"Transaction_Date\"].notna() & parsed.isna()\nbad_counts = df.loc[unparsable, \"Transaction_Date\"].value_counts()\nsentinels = bad_counts[bad_counts > 0.01 * len(df)].index      # repeated far beyond chance\ndf[\"date_status\"] = np.select(\n    [df[\"Transaction_Date\"].isna(), df[\"Transaction_Date\"].isin(sentinels), unparsable],\n    [\"missing\", \"sentinel_invalid\", \"other_invalid\"], default=\"valid\")",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0
+      }
+    },
+    {
+      "step": 6,
+      "title": "Reconstruct truncated product names",
+      "problem": "Product_Name contains cut-off fragments ('Lapt', 'Table', 'Smartph', single letters) next to full names: 45 distinct spellings for 5 products.",
+      "impact": "8,763 rows were fragments; left as-is they would split every product into many tiny groups.",
+      "fix": "Prefix lookup: a fragment is mapped only when it is a prefix of exactly ONE canonical product; applied with Series.map().",
+      "nuance": "Matching is safe only because the five products start with five different letters (C, H, S, T, L), so even 'T' or 'L' is unambiguous. Anything matching zero or several products would not be guessed but labelled 'Unknown Product' (0 such rows here). A new product such as 'Table Lamp' would break this rule, so the unique-match check matters.",
+      "code": "norm = df[\"Product_Name\"].str.lower().str.replace(r\"\\s+\", \" \", regex=True)\nuniq = pd.Series(norm.dropna().unique())\nhit = np.array([canon.str.lower().str.startswith(t).to_numpy() for t in uniq])  # fragment x product\nunique_hit = hit.sum(axis=1) == 1                       # exactly one candidate\ntoken_to_canonical = pd.Series(canon.to_numpy()[hit.argmax(axis=1)][unique_hit], index=uniq[unique_hit])\ndf[\"Product_Name_clean\"] = norm.map(token_to_canonical).fillna(\"Unknown Product\")",
+      "examples": [
+        {
+          "raw": "'Coffee '",
+          "clean": "'Coffee Machine'"
+        },
+        {
+          "raw": "'Tab'",
+          "clean": "'Tablet'"
+        },
+        {
+          "raw": "'Coffee Ma'",
+          "clean": "'Coffee Machine'"
+        },
+        {
+          "raw": "'Cof'",
+          "clean": "'Coffee Machine'"
+        },
+        {
+          "raw": "'Smar'",
+          "clean": "'Smartphone'"
+        }
+      ],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0,
+        "product_was_truncated": 0,
+        "Product_Name_clean": 0
+      }
+    },
+    {
+      "step": 7,
+      "title": "Parse prices: currency symbols, negatives, missing",
+      "problem": "Price is text: some values have '$', others are long floats; many are negative; many are missing.",
+      "impact": "6,575 prices had '$'; 32,876 (50% of known prices) are negative; 33,131 (33% of rows) are missing.",
+      "fix": "Removed '$', ',' and spaces, converted with pd.to_numeric(errors='coerce'). Negative prices are set to NaN in 'unit_price' (the raw number stays in 'price_raw_num').",
+      "nuance": "A price cannot be negative: refunds are already expressed by a negative Quantity, so a negative price is an error, not a return. We do NOT take abs(), because the negatives are spread symmetrically around zero (the raw price looks uniformly distributed between -1000 and 1000), which means the sign is noise and the true value could be either one. Missing prices are not filled with 0 (that would create free sales) or the mean (that would invent revenue); they stay NaN and are excluded from revenue.",
+      "code": "price_txt = df[\"Price\"].astype(str).str.replace(r\"[$,\\s]\", \"\", regex=True).where(df[\"Price\"].notna())\ndf[\"price_raw_num\"] = pd.to_numeric(price_txt, errors=\"coerce\")\ndf[\"price_negative_flag\"] = df[\"price_raw_num\"] < 0\ndf[\"unit_price\"] = df[\"price_raw_num\"].where(df[\"price_raw_num\"] >= 0).round(2)",
+      "examples": [
+        {
+          "raw": "'$420.21'",
+          "clean": "'420.21'"
+        },
+        {
+          "raw": "'-445.34202525395585'",
+          "clean": NaN
+        },
+        {
+          "raw": "'810.9930123946459'",
+          "clean": "'810.99'"
+        },
+        {
+          "raw": "'868.6083413217348'",
+          "clean": "'868.61'"
+        },
+        {
+          "raw": "'-763.1224490039416'",
+          "clean": NaN
+        }
+      ],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0,
+        "product_was_truncated": 0,
+        "Product_Name_clean": 0,
+        "price_raw_num": 33131,
+        "price_has_currency_symbol": 0,
+        "price_missing_flag": 0,
+        "price_negative_flag": 0,
+        "unit_price": 66007
+      }
+    },
+    {
+      "step": 8,
+      "title": "Quantity: missing, returns and the bulk cluster",
+      "problem": "Quantity has missing values, negative values and a very wide range (-10 .. 1000).",
+      "impact": "4,972 missing; 31,310 negative; 31,569 above 100.",
+      "fix": "Numeric conversion; 'quantity_type' = sale / return / missing; 'bulk_order_flag' for quantity > 100. Raw values are kept in 'quantity_raw'.",
+      "nuance": "Negative quantity = return (a real business event), not an error, so it is neither zeroed nor made positive. A percentile rule (e.g. >99th) is wrong here: quantities form three clusters (-10..-1, 1..10, 101..1000) with only 35 rows in between, so 32% of rows are 'large' and a percentile would flag random members of one cluster. The gap suggests a distinct order type (bulk or a unit mix-up), so we flag it for analysis instead of removing it. Missing quantity is not set to 0: 0 would claim 'nothing was sold', whereas the truth is 'unknown'.",
+      "code": "df[\"quantity_raw\"] = pd.to_numeric(df[\"Quantity\"], errors=\"coerce\")\nq = df[\"quantity_raw\"]\ndf[\"quantity_type\"] = np.select([q.isna(), q < 0, q > 0], [\"missing\", \"return\", \"sale\"], default=\"zero\")\ndf[\"bulk_order_flag\"] = q > BULK_THRESHOLD",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0,
+        "product_was_truncated": 0,
+        "Product_Name_clean": 0,
+        "price_raw_num": 33131,
+        "price_has_currency_symbol": 0,
+        "price_missing_flag": 0,
+        "price_negative_flag": 0,
+        "unit_price": 66007,
+        "quantity_raw": 4972,
+        "quantity_missing_flag": 0,
+        "quantity_type": 0,
+        "bulk_order_flag": 0
+      }
+    },
+    {
+      "step": 9,
+      "title": "Normalize Payment_Method & Transaction_Status",
+      "problem": "Payment_Method has 7 spellings of 3 methods ('creditcard', 'credit card', 'pay pal', ...); Transaction_Status mixes 'complete'/'completed'/'Completed' and is missing for some rows.",
+      "impact": "After cleaning: 3 payment methods, 4 status values ('Unspecified' = 16,521 rows).",
+      "fix": "Lower-cased, removed spaces/underscores/hyphens, mapped synonyms with dict + Series.map().",
+      "nuance": "A missing status is NOT assumed 'Completed' (that would overstate revenue) - it becomes 'Unspecified' and is excluded from realized revenue. Unknown payment text would fall into 'Unspecified' rather than being forced into a method.",
+      "code": "pm = df[\"Payment_Method\"].str.lower().str.replace(r\"[\\s_-]+\", \"\", regex=True)\ndf[\"Payment_Method_clean\"] = pm.map({\"creditcard\": \"Credit Card\", \"paypal\": \"PayPal\", \"cash\": \"Cash\"}).fillna(\"Unspecified\")\ndf[\"Transaction_Status_clean\"] = (df[\"Transaction_Status\"].str.lower()\n    .map({\"complete\": \"Completed\", \"completed\": \"Completed\", \"pending\": \"Pending\", \"failed\": \"Failed\"})\n    .fillna(\"Unspecified\"))",
+      "examples": [
+        {
+          "raw": "'completed'",
+          "clean": "'Completed'"
+        },
+        {
+          "raw": "'complete'",
+          "clean": "'Completed'"
+        },
+        {
+          "raw": "'pay pal'",
+          "clean": "'PayPal'"
+        },
+        {
+          "raw": "'creditcard'",
+          "clean": "'Credit Card'"
+        },
+        {
+          "raw": "'credit card'",
+          "clean": "'Credit Card'"
+        },
+        {
+          "raw": "'PayPal '",
+          "clean": "'PayPal'"
+        }
+      ],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0,
+        "product_was_truncated": 0,
+        "Product_Name_clean": 0,
+        "price_raw_num": 33131,
+        "price_has_currency_symbol": 0,
+        "price_missing_flag": 0,
+        "price_negative_flag": 0,
+        "unit_price": 66007,
+        "quantity_raw": 4972,
+        "quantity_missing_flag": 0,
+        "quantity_type": 0,
+        "bulk_order_flag": 0,
+        "Payment_Method_clean": 0,
+        "Transaction_Status_clean": 0
+      }
+    },
+    {
+      "step": 10,
+      "title": "Derive consistent money columns & near-duplicate check",
+      "problem": "Dashboard totals need one consistent definition of 'amount'. Taking abs() of price and quantity would mix sales, returns and invalid rows into one number.",
+      "impact": "20,805 rows are valid sales (price known and quantity > 0); 10,541 are valued returns; 15,587 rows have realized (Completed) revenue. 243 rows look like near-duplicates (same everything except the ID).",
+      "fix": "revenue_signed = unit_price x quantity (only if both known); gross_sales for sales, return_value for returns, realized_revenue only for status 'Completed'. A groupby().transform('median') gives each price a ratio to its product's median.",
+      "nuance": "Failed and Pending transactions never brought in money, so 'realized_revenue' counts Completed only; sales and returns are separated instead of being added after abs(). The near-duplicate rows are flagged, not dropped: with so many missing fields two different customers can legitimately produce identical rows and the transaction IDs differ.",
+      "code": "known = df[\"unit_price\"].notna() & df[\"quantity_raw\"].notna() & (df[\"quantity_raw\"] != 0)\ndf[\"revenue_signed\"] = (df[\"unit_price\"] * df[\"quantity_raw\"]).where(known).round(2)\ndf[\"gross_sales\"]    = df[\"revenue_signed\"].where(df[\"quantity_type\"] == \"sale\")\ndf[\"return_value\"]   = (-df[\"revenue_signed\"]).where(df[\"quantity_type\"] == \"return\")\ndf[\"realized_revenue\"] = df[\"revenue_signed\"].where(df[\"Transaction_Status_clean\"] == \"Completed\")\nprod_median = df.groupby(\"Product_Name_clean\")[\"unit_price\"].transform(\"median\")\ndf[\"price_vs_product_median_ratio\"] = (df[\"unit_price\"] / prod_median).round(3)\ndf[\"possible_duplicate_flag\"] = df.duplicated(subset=key_cols, keep=False)",
+      "examples": [],
+      "rows": 99006,
+      "nulls": {
+        "Transaction_ID": 0,
+        "Transaction_Date": 4821,
+        "Customer_ID": 0,
+        "Product_Name": 0,
+        "Quantity": 4972,
+        "Price": 33131,
+        "Payment_Method": 0,
+        "Transaction_Status": 16521,
+        "missing_transaction_id": 0,
+        "duplicate_id_flag": 0,
+        "customer_missing_flag": 0,
+        "date_sentinel_flag": 0,
+        "invalid_date_flag": 0,
+        "missing_date_flag": 0,
+        "date_status": 0,
+        "clean_date": 67566,
+        "year_month": 0,
+        "product_was_truncated": 0,
+        "Product_Name_clean": 0,
+        "price_raw_num": 33131,
+        "price_has_currency_symbol": 0,
+        "price_missing_flag": 0,
+        "price_negative_flag": 0,
+        "unit_price": 66007,
+        "quantity_raw": 4972,
+        "quantity_missing_flag": 0,
+        "quantity_type": 0,
+        "bulk_order_flag": 0,
+        "Payment_Method_clean": 0,
+        "Transaction_Status_clean": 0,
+        "revenue_signed": 67660,
+        "gross_sales": 78201,
+        "return_value": 88465,
+        "is_valid_sale_row": 0,
+        "realized_revenue": 83419,
+        "gross_amount_abs": 78201,
+        "unit_price_abs": 66007,
+        "quantity_abs": 4972,
+        "price_vs_product_median_ratio": 66007,
+        "possible_duplicate_flag": 0
+      }
+    }
+  ]
+}

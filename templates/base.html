@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}Transactions pipeline{% endblock %}</title>
+  <script src="/static/plotly.min.js"></script>
+  <style>
+    :root { --bg:#f6f8fa; --card:#fff; --ink:#1f2933; --mute:#5f6b7a; --line:#e3e8ee; --accent:#2a9d8f; --bad:#e76f51; --warn:#f4a261; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, "Segoe UI", Arial, sans-serif; margin: 0; background: var(--bg); color: var(--ink); line-height: 1.5; }
+    header { background: #264653; color: #fff; padding: 14px 24px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+    header h1 { font-size: 18px; margin: 0 24px 0 0; }
+    header a { color: #cfe3e0; text-decoration: none; padding: 4px 2px; border-bottom: 2px solid transparent; }
+    header a.on, header a:hover { color: #fff; border-color: var(--accent); }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+    .grid { display: grid; gap: 14px; }
+    .grid > * { min-width: 0; }
+    a { color: #1d6e64; }
+    .kpis { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin: 14px 0; }
+    .kpi b { display: block; font-size: 22px; } .kpi span { color: var(--mute); font-size: 13px; }
+    .two { grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+    .why { color: var(--mute); font-size: 13px; margin: 6px 4px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; }
+    th { background: #f0f4f7; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.bad { background: #fde8e2; color: #a63a1f; font-weight: 600; }
+    pre { background: #1c2b33; color: #e6edf0; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+    code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+    form.filters { display: flex; gap: 14px; flex-wrap: wrap; align-items: end; }
+    select, button { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: inherit; }
+    button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; }
+    h2 { margin: 30px 0 10px; font-size: 20px; } h3 { margin: 0 0 6px; font-size: 16px; }
+    .flow { display: flex; gap: 8px; flex-wrap: wrap; align-items: stretch; margin: 10px 0; }
+    .flow > div { flex: 1 1 150px; } .flow .arrow { flex: 0 0 auto; align-self: center; font-size: 22px; color: var(--mute); }
+    .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #e5f3f1; color: #1d6e64; margin-right: 6px; }
+    .ex { font-size: 13px; color: var(--mute); } .ex code { background: #f0f4f7; padding: 1px 5px; border-radius: 4px; color: var(--ink); }
+    details summary { cursor: pointer; color: var(--accent); }
+    .banner { padding: 10px 14px; margin: 0 0 10px; border-left: 5px solid; border-radius: 4px; }
+    .banner b { display: block; } .banner small { display: block; margin-top: 2px; }
+    .banner.critical, .banner.blocked, .banner.alert { background:#fdecea; border-color:#e53935; }
+    .banner.warning { background:#fff4e5; border-color:#fb8c00; }
+    .banner.info { background:#e8f1fb; border-color:#1e88e5; }
+    .banner.ok { background:#e8f5e9; border-color:#43a047; }
+    #toast { position: fixed; top: 76px; right: 20px; width: 340px; max-width: calc(100vw - 40px); z-index: 20; background: #fff;
+             border: 2px solid #e53935; border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.25); padding: 14px 16px; display: none; }
+    #toast h4 { margin: 0 0 6px; color: #b71c1c; } #toast ul { margin: 6px 0 10px 18px; padding: 0; font-size: 13px; }
+    #toast button { background:#e53935; border-color:#e53935; }
+    .entry { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; }
+    .entry label { font-size: 12px; color: var(--mute); display: flex; flex-direction: column; gap: 2px; }
+    input { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+    @media (max-width: 600px) { .two { grid-template-columns: 1fr; } main { padding: 12px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Financial transactions pipeline</h1>
+    <a href="/" class="{{ 'on' if active == 'dash' }}">Dashboard</a>
+    <a href="/pipeline" class="{{ 'on' if active == 'pipe' }}">Pipeline: messy data &rarr; dashboard</a>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+<script>window.addEventListener('load',function(){setTimeout(function(){window.dispatchEvent(new Event('resize'))},300)});</script>
+</body>
+</html>

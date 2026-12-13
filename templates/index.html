@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - financial transactions{% endblock %}
+{% block content %}
+<form class="filters card" method="get" action="/">
+  {% for name, label, opts in [("product","Product",products),("payment","Payment",payments),("status","Status",statuses)] %}
+  <label>{{ label }}<br>
+    <select name="{{ name }}"><option value="ALL">All</option>
+      {% for o in opts %}<option value="{{ o }}" {{ 'selected' if sel[name] == o }}>{{ o }}</option>{% endfor %}
+    </select></label>
+  {% endfor %}
+  <button type="submit">Apply</button>
+  <a href="/" style="align-self:center">reset</a>
+</form>
+
+{% for cat, text in messages %}
+<div class="banner {{ cat }}" role="alert">{{ text }}</div>
+{% endfor %}
+
+<section id="alerts" aria-label="Alerts">
+  {% set crit = alerts|selectattr('level','equalto','critical')|list %}
+  {% if alerts %}
+  <div class="banner {{ 'critical' if crit else 'warning' }}"><b>&#9888; {{ alerts|length }} alert{{ 's' if alerts|length != 1 }} for this view
+    ({{ crit|length }} critical)</b><small>Every alert fires when a limit from the table below is crossed.</small></div>
+  {% for a in alerts %}
+  <div class="banner {{ a.level }}"><b>{{ a.level|upper }} &middot; {{ a.title }}</b>{{ a.message }}<small>&rarr; {{ a.action }}</small></div>
+  {% endfor %}
+  {% elif kpi.rows_n %}
+  <div class="banner ok"><b>No alerts</b>Every check is within its limit for this view.</div>
+  {% endif %}
+  <details style="margin-bottom:12px"><summary>Alert rules and limits</summary>
+    <div class="card"><table>
+      <thead><tr><th>Alert</th><th>Fires when</th><th>Limit</th></tr></thead>
+      <tbody>
+        <tr><td>Dates are unreliable</td><td>share of placeholder dates</td><td>&ge; {{ "{:.0%}".format(limits.date_placeholder) }}</td></tr>
+        <tr><td>Many prices are missing</td><td>share of rows without a usable price</td><td>&ge; {{ "{:.0%}".format(limits.missing_price) }}</td></tr>
+        <tr><td>Negative prices found</td><td>share of negative prices</td><td>&ge; {{ "{:.0%}".format(limits.negative_price) }}</td></tr>
+        <tr><td>Transaction status missing</td><td>share of rows with no status</td><td>&ge; {{ "{:.0%}".format(limits.unspecified_status) }}</td></tr>
+        <tr><td>High failure rate</td><td>share of Failed transactions</td><td>&ge; {{ "{:.0%}".format(limits.failed) }}</td></tr>
+        <tr><td>High return rate</td><td>returns / (sales + returns)</td><td>&ge; {{ "{:.0%}".format(limits.returns) }}</td></tr>
+        <tr><td>Realized revenue is low</td><td>realized revenue / gross sales</td><td>&lt; {{ "{:.0%}".format(limits.realization) }}</td></tr>
+        <tr><td>Revenue drop vs previous month</td><td>month-over-month fall (complete months)</td><td>&ge; {{ "{:.0%}".format(limits.monthly_drop) }}</td></tr>
+        <tr><td>New entry: price / bulk / return / duplicate</td><td>checked when you record a transaction below</td><td>price &gt; record, qty &gt; {{ limits.bulk_quantity }}, return &gt; record</td></tr>
+      </tbody></table></div>
+  </details>
+</section>
+
+{% set crit_toast = alerts|selectattr('level','equalto','critical')|list %}
+{% if crit_toast and not messages %}
+<div id="toast" role="alertdialog" aria-labelledby="toast-title">
+  <h4 id="toast-title">&#9888; {{ crit_toast|length }} critical alert{{ 's' if crit_toast|length != 1 }}</h4>
+  <ul>{% for a in crit_toast %}<li>{{ a.title }}</li>{% endfor %}</ul>
+  <button type="button" onclick="document.getElementById('toast').style.display='none'">Got it</button>
+  <a href="#alerts" onclick="document.getElementById('toast').style.display='none'" style="margin-left:8px">Show details</a>
+</div>
+<script>
+  (function () { var t = document.getElementById('toast');
+    if (t) { t.style.display = 'block'; setTimeout(function () { t.style.display = 'none'; }, 12000); } })();
+</script>
+{% endif %}
+
+<div class="grid kpis">
+  <div class="card kpi"><b>{{ "{:,}".format(kpi.rows_n|int) }}</b><span>transactions</span></div>
+  <div class="card kpi"><b>{{ "{:,}".format((kpi.sales_n or 0)|int) }}</b><span>valid sales (price known, qty &gt; 0)</span></div>
+  <div class="card kpi"><b>${{ "{:,.0f}".format(kpi.gross or 0) }}</b><span>gross sales</span></div>
+  <div class="card kpi"><b>${{ "{:,.0f}".format(kpi.returns or 0) }}</b><span>value of returns</span></div>
+  <div class="card kpi"><b>${{ "{:,.0f}".format(kpi.realized or 0) }}</b><span>realized revenue (Completed only)</span></div>
+</div>
+
+{% if charts %}
+<div class="grid two">
+  <div><div class="card">{{ charts.product|safe }}</div>
+    <p class="why">Grouped bars: a handful of categories compared on the same money scale. Failed, Pending and unspecified transactions never paid, so realized revenue is far below gross sales.</p></div>
+  <div><div class="card">{{ charts.payment|safe }}</div>
+    <p class="why">100% stacked bars compare the <em>mix</em> inside each method, not volumes (every method has similar volume). The mix is nearly identical: payment method does not predict failure.</p></div>
+  <div><div class="card">{{ charts.density|safe }}</div>
+    <p class="why">2-D histogram (same idea as a hexbin) with a log colour scale instead of a scatter plot: ~30k points would overplot into a solid block, and a linear scale would hide the sparse bulk cluster. You can see the three groups: returns, small orders and bulk orders (100+).</p></div>
+  <div><div class="card">{{ charts.funnel|safe }}</div>
+    <p class="why">A funnel shows data loss: only a minority of rows pass every quality requirement. Every revenue number on this page rests on that subset.</p></div>
+  <div><div class="card">{{ charts.time|safe if charts.time }}</div>
+    <p class="why">Line chart for a trend. Only rows with a real date are used (placeholders would create fake spikes), and the last partial month (one day of data) is left out so it does not look like a collapse.</p></div>
+  <div><div class="card">{{ charts.dates|safe }}</div>
+    <p class="why">Donut to show how much of the time axis is trustworthy: placeholders are about two thirds of all rows. That caveat belongs next to the line chart.</p></div>
+</div>
+<h2>Static matplotlib figures (generated by plots.py)</h2>
+<div class="grid two">
+  <div class="card"><img src="/data/plot_hexbin.png" alt="hexbin" style="width:100%"></div>
+  <div class="card"><img src="/data/plot_anomalies.png" alt="anomaly flags" style="width:100%"></div>
+</div>
+{% else %}<p class="card">No rows match this filter.</p>{% endif %}
+
+<h2>Record a new transaction</h2>
+<form class="card entry" method="post" action="/transaction">
+  <label>Product<select name="product" required>{% for p in products %}<option>{{ p }}</option>{% endfor %}</select></label>
+  <label>Quantity (negative = return)<input type="number" step="1" name="quantity" value="1" required></label>
+  <label>Unit price ($)<input type="number" step="0.01" name="price" placeholder="e.g. 450.00" required></label>
+  <label>Payment<select name="payment">{% for p in payments if p != 'Unspecified' %}<option>{{ p }}</option>{% endfor %}</select></label>
+  <label>Status<select name="status">{% for s in statuses %}<option {{ 'selected' if s == 'Completed' }}>{{ s }}</option>{% endfor %}</select></label>
+  <label>Customer ID<input type="text" name="customer" placeholder="C1234 (optional)"></label>
+  <label>Date<input type="date" name="date"></label>
+  <button type="submit">Save</button>
+</form>
+<p class="why">Invalid entries are blocked (e.g. a negative price). Unusual ones are saved with an alert: price above the highest on record, bulk quantity, a record-size return, a possible duplicate. Entries are stored in the separate table <code>manual_transactions</code>, not in the cleaned dataset.</p>
+{% if manual %}
+<div class="card"><table>
+  <thead><tr><th>#</th><th>Entered</th><th>Product</th><th>Qty</th><th>Price ($)</th><th>Status</th><th>Customer</th><th>Alerts</th></tr></thead>
+  <tbody>{% for m in manual %}<tr><td>{{ m.id }}</td><td>{{ m.entered_at }}</td><td>{{ m.product }}</td><td class="num">{{ m.quantity }}</td>
+    <td class="num">{{ "{:,.2f}".format(m.price) }}</td><td>{{ m.status }}</td><td>{{ m.customer }}</td><td>{{ m.alerts or '-' }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h2>Product breakdown</h2>
+<div class="card"><table>
+  <thead><tr><th>Product</th><th>Transactions</th><th>Gross sales ($)</th><th>Returns ($)</th><th>Realized revenue ($)</th><th>Avg unit price ($)</th></tr></thead>
+  <tbody>{% for r in by_product %}<tr><td>{{ r.p }}</td><td class="num">{{ "{:,}".format(r.tx) }}</td>
+    <td class="num">{{ "{:,.0f}".format(r.gross) }}</td><td class="num">{{ "{:,.0f}".format(r.returns) }}</td>
+    <td class="num">{{ "{:,.0f}".format(r.realized) }}</td><td class="num">{{ "{:,.2f}".format(r.avg_price or 0) }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endblock %}
