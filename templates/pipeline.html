@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Pipeline - messy data to dashboard{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:4px">The whole pipeline on one page</h1>
+<p class="why">Raw CSV &rarr; {{ steps|length }} cleaning steps &rarr; Parquet &rarr; SQLite &rarr; dashboard.</p>
+
+<div class="flow">
+  <div class="card"><h3>1. Messy CSV</h3>{{ "{:,}".format(log.raw_rows) }} rows, 8 text-like columns<br><span class="why">{{ raw_kb }} KB</span></div><div class="arrow">&rarr;</div>
+  <div class="card"><h3>2. Cleaning</h3>{{ steps|length }} vectorized pandas steps<br><span class="why">cleaner.py</span></div><div class="arrow">&rarr;</div>
+  <div class="card"><h3>3. Parquet</h3>{{ "{:,}".format(log.final_rows) }} rows, {{ schema|length }} cols<br><span class="why">{{ parquet_kb }} KB, zstd, 10k-row groups</span></div><div class="arrow">&rarr;</div>
+  <div class="card"><h3>4. SQLite</h3>table <code>transactions</code>, {{ indexes|length }} indexes<br><span class="why">db_loader.py</span></div><div class="arrow">&rarr;</div>
+  <div class="card"><h3>5. Dashboard</h3>Flask + Plotly + matplotlib<br><span class="why"><a href="/">open dashboard</a></span></div>
+</div>
+
+<h2>1. The messy data</h2>
+<p class="why">First 14 raw rows. Red cells show a problem: missing value, stray whitespace, impossible date, '$' or negative price, negative quantity, truncated product, inconsistent payment/status text.</p>
+<div class="card" style="overflow-x:auto"><table>
+  <thead><tr>{% for c in raw_cols %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in raw_rows %}<tr>{% for v, bad in row %}<td class="{{ 'bad' if bad }}">{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+
+<h2>2. Cleaning steps</h2>
+<div class="card">{{ progress_chart|safe }}</div>
+{% for s in steps %}
+<div class="card" style="margin-top:12px">
+  <h3><span class="tag">step {{ s.step }}</span>{{ s.title }}</h3>
+  <div class="grid two" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));align-items:start">
+    <div>
+      <p><b>Problem.</b> {{ s.problem }}</p>
+      <p><b>What it causes.</b> {{ s.impact }}</p>
+      <p><b>Fix.</b> {{ s.fix }}</p>
+      <p><b>Nuance / decision.</b> {{ s.nuance }}</p>
+      {% if s.examples %}<p class="ex"><b>Before &rarr; after:</b>
+        {% for e in s.examples %}<code>{{ e.raw }}</code> &rarr; <code>{{ e.clean }}</code>{% if not loop.last %}<span style="margin-right:14px"></span>{% endif %}{% endfor %}</p>{% endif %}
+    </div>
+    <pre><code>{{ s.code }}</code></pre>
+  </div>
+</div>
+{% endfor %}
+<details style="margin-top:12px"><summary>Full Markdown cleaning report (report/cleaning_report.md)</summary>
+  <pre style="white-space:pre-wrap">{{ report_text }}</pre></details>
+
+<h2>3. The database</h2>
+<div class="grid two">
+  <div class="card"><h3>Table <code>transactions</code> - {{ "{:,}".format(n_rows) }} rows</h3>
+    <p class="why">Indexes: {{ indexes|join(", ") }}</p>
+    <details><summary>{{ schema|length }} columns and types</summary>
+      <table><thead><tr><th>column</th><th>type</th></tr></thead>
+      <tbody>{% for c in schema %}<tr><td>{{ c.name }}</td><td>{{ c.type }}</td></tr>{% endfor %}</tbody></table></details></div>
+  <div class="card"><h3>The dashboard asks the database, not the CSV</h3>
+    <pre><code>{{ sql }}</code></pre>
+    <table><thead><tr><th>product</th><th>transactions</th><th>realized revenue</th></tr></thead>
+    <tbody>{% for r in sql_result %}<tr><td>{{ r.product }}</td><td class="num">{{ "{:,}".format(r.transactions) }}</td><td class="num">{{ "{:,.0f}".format(r.realized_revenue) }}</td></tr>{% endfor %}</tbody></table></div>
+</div>
+
+<h2>4. The dashboard</h2>
+<p class="why">Live view (same filters as the main page). <a href="/">Open full size</a>.</p>
+<iframe src="/" style="width:100%;height:720px;border:1px solid var(--line);border-radius:8px;background:#fff" title="dashboard"></iframe>
+{% endblock %}
