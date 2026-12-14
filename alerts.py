@@ -1,29 +1,25 @@
-"""On-screen alerts for the transactions pipeline - same pattern as Project 3's rules.py.
+"""On-screen alerts and transaction validation rules.
 
-Project 3:  harvest_decision() / yield_check()  ->  HarvestDecision / YieldResult  ->  red banner on the page
-Project 4:  quality_alerts() / check_transaction() ->  Alert / EntryDecision        ->  banners + pop-up
-
-Every rule has a named threshold, a message that says what happened and an action that says what to do.
-Rules read data only through the small repository below (a Protocol, like FarmReadRepository), so
-they can be tested without Flask.
+Each rule uses a threshold, a message explaining the issue, and a recommended action,
+reading data through a small repository interface so it can be tested independently of Flask.
 """
+
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Protocol
 
 import pandas as pd
 
-# ---- thresholds (the "30% yield drop" of this project) ---------------------------------------------
 LIMITS = {
-    "date_placeholder": 0.20,   # share of rows whose date is a placeholder / unusable
-    "missing_price": 0.20,      # share of rows without a usable price
-    "negative_price": 0.10,     # share of rows with a negative (invalid) price
-    "unspecified_status": 0.10, # share of rows with no transaction status
-    "failed": 0.15,             # share of rows with status Failed
-    "returns": 0.30,            # returns / (sales + returns), by number of rows
-    "realization": 0.60,        # realized (Completed) revenue / gross sales - alert when BELOW this
-    "monthly_drop": 0.30,       # month-over-month fall in realized revenue (same 30% as Project 3)
-    "bulk_quantity": 100,       # quantity above this = bulk order (see cleaning step 8)
+    "date_placeholder": 0.20,   # bad/unusable dates
+    "missing_price": 0.20,      # missing prices
+    "negative_price": 0.10,     # negative (invalid) prices
+    "unspecified_status": 0.10, # missing status
+    "failed": 0.15,             # failed rows
+    "returns": 0.30,            # return share
+    "realization": 0.60,        # alert if below
+    "monthly_drop": 0.30,       # monthly revenue drop
+    "bulk_quantity": 100,       # above this is bulk
 }
 
 LEVELS = {"critical": 0, "warning": 1, "info": 2}
@@ -32,7 +28,7 @@ LEVELS = {"critical": 0, "warning": 1, "info": 2}
 @dataclass(frozen=True)
 class Alert:
     code: str
-    level: str      # critical | warning | info
+    level: str      
     title: str
     message: str
     action: str
@@ -175,7 +171,7 @@ def quality_alerts(repo: AlertReadRepository, where: str = "", params: list | No
     return sorted(out, key=lambda a: LEVELS[a.level])
 
 
-# ---- rule set 2: checks when someone records a new transaction (like harvest_decision) -------------
+# ---- rule set 2: checks when someone records a new transaction -------------
 @dataclass(frozen=True)
 class EntryDecision:
     allowed: bool
@@ -224,7 +220,6 @@ def check_transaction(repo: AlertReadRepository, product: str, known_products: l
 
 
 def print_alerts(alerts: list[Alert]) -> None:
-    """CLI output, like the ALERT lines of Project 3's farm.py."""
     if not alerts:
         print("No alerts: every check is within its limit.")
     for a in alerts:
