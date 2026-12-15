@@ -13,7 +13,7 @@ from flask import Flask, flash, get_flashed_messages, redirect, render_template,
 
 from alerts import LIMITS, SqlAlertRepository, check_transaction, quality_alerts
 
-app = Flask(_name_, template_folder="templates", static_folder="static")
+app = Flask(__name__, template_folder="templates", static_folder="static")
 app.secret_key = "project4-demo"  # only used to carry the flash message across the redirect
 ALERT_REPO = SqlAlertRepository("data/transactions.db")
 
@@ -248,5 +248,5 @@ def pipeline():
                            parquet_kb=parquet_kb, raw_kb=raw_kb, report_text=report_text, active="pipe")
 
 
-if _name_ == "_main_":
+if __name__ == "__main__":
     app.run(debug=True, port=5000)
