@@ -167,3 +167,180 @@ df["date_status"] = np.select(
     ["missing", "sentinel_invalid", "other_invalid"], default="valid")''',
         df,
     )
+
+# ------------------------------------------------------------------ 6
+    norm = df["Product_Name"].str.lower().str.replace(r"\s+", " ", regex=True)
+    uniq = pd.Series(norm.dropna().unique())
+    canon = pd.Series(CANONICAL_PRODUCTS)
+    # each fragment -> list of canonical names it is a prefix of (vectorized via a boolean matrix)
+    hit = np.array([canon.str.lower().str.startswith(t).to_numpy() for t in uniq]) if len(uniq) else np.empty((0, 5), bool)
+    unique_hit = hit.sum(axis=1) == 1
+    token_to_canonical = pd.Series(
+        canon.to_numpy()[hit.argmax(axis=1)][unique_hit], index=uniq[unique_hit].to_numpy()
+    )
+    matched = norm.map(token_to_canonical)
+    ambiguous = int((norm.notna() & matched.isna()).sum())
+    df["product_was_truncated"] = matched.notna() & (df["Product_Name"] != matched)
+    df["Product_Name_clean"] = matched.fillna("Unknown Product")
+    record_step(
+        6, "Reconstruct truncated product names",
+        f"Product_Name contains cut-off fragments ('Lapt', 'Table', 'Smartph', single letters) next to full names: {df['Product_Name'].nunique()} distinct spellings for {len(CANONICAL_PRODUCTS)} products.",
+        f"{int(df['product_was_truncated'].sum()):,} rows were fragments; left as-is they would split every product into many tiny groups.",
+        "Prefix lookup: a fragment is mapped only when it is a prefix of exactly ONE canonical product; applied with Series.map().",
+        f"Matching is safe only because the five products start with five different letters (C, H, S, T, L), so even 'T' or 'L' is unambiguous. Anything matching zero or several products would not be guessed but labelled 'Unknown Product' ({ambiguous} such rows here). A new product such as 'Table Lamp' would break this rule, so the unique-match check matters.",
+        r'''norm = df["Product_Name"].str.lower().str.replace(r"\s+", " ", regex=True)
+uniq = pd.Series(norm.dropna().unique())
+hit = np.array([canon.str.lower().str.startswith(t).to_numpy() for t in uniq])  # fragment x product
+unique_hit = hit.sum(axis=1) == 1                       # exactly one candidate
+token_to_canonical = pd.Series(canon.to_numpy()[hit.argmax(axis=1)][unique_hit], index=uniq[unique_hit])
+df["Product_Name_clean"] = norm.map(token_to_canonical).fillna("Unknown Product")''',
+        df, _examples(raw_product, df["Product_Name_clean"]),
+    )
+
+    # ------------------------------------------------------------------ 7
+    raw_price = df["Price"].copy()
+    has_dollar = raw_price.astype(str).str.contains("$", regex=False) & raw_price.notna()
+    price_txt = raw_price.astype(str).str.replace(r"[$,\s]", "", regex=True).where(raw_price.notna())
+    df["price_raw_num"] = pd.to_numeric(price_txt, errors="coerce")
+    df["price_has_currency_symbol"] = has_dollar
+    df["price_missing_flag"] = df["price_raw_num"].isna()
+    df["price_negative_flag"] = df["price_raw_num"] < 0
+    df["unit_price"] = df["price_raw_num"].where(df["price_raw_num"] >= 0).round(2)
+    n_neg = int(df["price_negative_flag"].sum())
+    n_miss_p = int(df["price_missing_flag"].sum())
+    record_step(
+        7, "Parse prices: currency symbols, negatives, missing",
+        "Price is text: some values have '$', others are long floats; many are negative; many are missing.",
+        f"{int(has_dollar.sum()):,} prices had '$'; {n_neg:,} ({n_neg / max(int(df['price_raw_num'].notna().sum()), 1):.0%} of known prices) are negative; {n_miss_p:,} ({n_miss_p / len(df):.0%} of rows) are missing.",
+        "Removed '$', ',' and spaces, converted with pd.to_numeric(errors='coerce'). Negative prices are set to NaN in 'unit_price' (the raw number stays in 'price_raw_num').",
+        "A price cannot be negative: refunds are already expressed by a negative Quantity, so a negative price is an error, not a return. We do NOT take abs(), because the negatives are spread symmetrically around zero (the raw price looks uniformly distributed between -1000 and 1000), which means the sign is noise and the true value could be either one. Missing prices are not filled with 0 (that would create free sales) or the mean (that would invent revenue); they stay NaN and are excluded from revenue.",
+        r'''price_txt = df["Price"].astype(str).str.replace(r"[$,\s]", "", regex=True).where(df["Price"].notna())
+df["price_raw_num"] = pd.to_numeric(price_txt, errors="coerce")
+df["price_negative_flag"] = df["price_raw_num"] < 0
+df["unit_price"] = df["price_raw_num"].where(df["price_raw_num"] >= 0).round(2)''',
+        df, _examples(raw_price, df["unit_price"]),
+    )
+
+    # ------------------------------------------------------------------ 8
+    df["quantity_raw"] = pd.to_numeric(df["Quantity"], errors="coerce")
+    q = df["quantity_raw"]
+    df["quantity_missing_flag"] = q.isna()
+    df["quantity_type"] = np.select([q.isna(), q < 0, q > 0], ["missing", "return", "sale"], default="zero")
+    df["bulk_order_flag"] = q > BULK_THRESHOLD
+    in_gap = int(((q > 10) & (q <= BULK_THRESHOLD)).sum())
+    n_bulk = int(df["bulk_order_flag"].sum())
+    record_step(
+        8, "Quantity: missing, returns and the bulk cluster",
+        "Quantity has missing values, negative values and a very wide range (-10 .. 1000).",
+        f"{int(q.isna().sum()):,} missing; {int((q < 0).sum()):,} negative; {n_bulk:,} above {BULK_THRESHOLD}.",
+        "Numeric conversion; 'quantity_type' = sale / return / missing; 'bulk_order_flag' for quantity > 100. Raw values are kept in 'quantity_raw'.",
+        f"Negative quantity = return (a real business event), not an error, so it is neither zeroed nor made positive. A percentile rule (e.g. >99th) is wrong here: quantities form three clusters (-10..-1, 1..10, 101..1000) with only {in_gap} rows in between, so {n_bulk / len(df):.0%} of rows are 'large' and a percentile would flag random members of one cluster. The gap suggests a distinct order type (bulk or a unit mix-up), so we flag it for analysis instead of removing it. Missing quantity is not set to 0: 0 would claim 'nothing was sold', whereas the truth is 'unknown'.",
+        r'''df["quantity_raw"] = pd.to_numeric(df["Quantity"], errors="coerce")
+q = df["quantity_raw"]
+df["quantity_type"] = np.select([q.isna(), q < 0, q > 0], ["missing", "return", "sale"], default="zero")
+df["bulk_order_flag"] = q > BULK_THRESHOLD''',
+        df,
+    )
+
+    # ------------------------------------------------------------------ 9
+    raw_status = df["Transaction_Status"].copy()
+    pm_compact = df["Payment_Method"].str.lower().str.replace(r"[\s_-]+", "", regex=True)
+    df["Payment_Method_clean"] = pm_compact.map(
+        {"creditcard": "Credit Card", "paypal": "PayPal", "cash": "Cash"}
+    ).fillna("Unspecified")
+    df["Transaction_Status_clean"] = (
+        df["Transaction_Status"].str.lower()
+        .map({"complete": "Completed", "completed": "Completed", "pending": "Pending", "failed": "Failed"})
+        .fillna("Unspecified")
+    )
+    record_step(
+        9, "Normalize Payment_Method & Transaction_Status",
+        f"Payment_Method has {raw_payment.nunique()} spellings of 3 methods ('creditcard', 'credit card', 'pay pal', ...); Transaction_Status mixes 'complete'/'completed'/'Completed' and is missing for some rows.",
+        f"After cleaning: {df['Payment_Method_clean'].nunique()} payment methods, {df['Transaction_Status_clean'].nunique()} status values ('Unspecified' = {int((df['Transaction_Status_clean'] == 'Unspecified').sum()):,} rows).",
+        "Lower-cased, removed spaces/underscores/hyphens, mapped synonyms with dict + Series.map().",
+        "A missing status is NOT assumed 'Completed' (that would overstate revenue) - it becomes 'Unspecified' and is excluded from realized revenue. Unknown payment text would fall into 'Unspecified' rather than being forced into a method.",
+        r'''pm = df["Payment_Method"].str.lower().str.replace(r"[\s_-]+", "", regex=True)
+df["Payment_Method_clean"] = pm.map({"creditcard": "Credit Card", "paypal": "PayPal", "cash": "Cash"}).fillna("Unspecified")
+df["Transaction_Status_clean"] = (df["Transaction_Status"].str.lower()
+    .map({"complete": "Completed", "completed": "Completed", "pending": "Pending", "failed": "Failed"})
+    .fillna("Unspecified"))''',
+        df, _examples(raw_status, df["Transaction_Status_clean"]) + _examples(raw_payment, df["Payment_Method_clean"], 4),
+    )
+
+    # ------------------------------------------------------------------ 10
+    known = df["unit_price"].notna() & df["quantity_raw"].notna() & (df["quantity_raw"] != 0)
+    df["revenue_signed"] = (df["unit_price"] * df["quantity_raw"]).where(known).round(2)
+    df["gross_sales"] = df["revenue_signed"].where(df["quantity_type"] == "sale")
+    df["return_value"] = (-df["revenue_signed"]).where(df["quantity_type"] == "return")
+    df["is_valid_sale_row"] = df["gross_sales"].notna()
+    df["realized_revenue"] = df["revenue_signed"].where(df["Transaction_Status_clean"] == "Completed")
+    # consistent aliases used by the app / reader
+    df["gross_amount_abs"] = df["gross_sales"]
+    df["unit_price_abs"] = df["unit_price"]
+    df["quantity_abs"] = df["quantity_raw"].abs()
+    prod_median = df.groupby("Product_Name_clean")["unit_price"].transform("median")
+    df["price_vs_product_median_ratio"] = (df["unit_price"] / prod_median).round(3)
+
+    key_cols = [c for c in df.columns if c in
+                ("Transaction_Date", "Customer_ID", "Product_Name_clean", "quantity_raw", "price_raw_num",
+                 "Payment_Method_clean", "Transaction_Status_clean")]
+    df["possible_duplicate_flag"] = df.duplicated(subset=key_cols, keep=False)
+    n_pd = int(df["possible_duplicate_flag"].sum())
+    record_step(
+        10, "Derive consistent money columns & near-duplicate check",
+        "Dashboard totals need one consistent definition of 'amount'. Taking abs() of price and quantity would mix sales, returns and invalid rows into one number.",
+        f"{int(df['is_valid_sale_row'].sum()):,} rows are valid sales (price known and quantity > 0); {int((df['return_value'].notna()).sum()):,} are valued returns; {int(df['realized_revenue'].notna().sum()):,} rows have realized (Completed) revenue. {n_pd} rows look like near-duplicates (same everything except the ID).",
+        "revenue_signed = unit_price x quantity (only if both known); gross_sales for sales, return_value for returns, realized_revenue only for status 'Completed'. A groupby().transform('median') gives each price a ratio to its product's median.",
+        "Failed and Pending transactions never brought in money, so 'realized_revenue' counts Completed only; sales and returns are separated instead of being added after abs(). The near-duplicate rows are flagged, not dropped: with so many missing fields two different customers can legitimately produce identical rows and the transaction IDs differ.",
+        r'''known = df["unit_price"].notna() & df["quantity_raw"].notna() & (df["quantity_raw"] != 0)
+df["revenue_signed"] = (df["unit_price"] * df["quantity_raw"]).where(known).round(2)
+df["gross_sales"]    = df["revenue_signed"].where(df["quantity_type"] == "sale")
+df["return_value"]   = (-df["revenue_signed"]).where(df["quantity_type"] == "return")
+df["realized_revenue"] = df["revenue_signed"].where(df["Transaction_Status_clean"] == "Completed")
+prod_median = df.groupby("Product_Name_clean")["unit_price"].transform("median")
+df["price_vs_product_median_ratio"] = (df["unit_price"] / prod_median).round(3)
+df["possible_duplicate_flag"] = df.duplicated(subset=key_cols, keep=False)''',
+        df,
+    )
+
+    # ------------------------------------------------------------------ output
+    df.to_parquet(parquet_out, index=False, compression="zstd", row_group_size=10_000)
+    with open(log_json_out, "w", encoding="utf-8") as f:
+        json.dump({"raw_rows": raw_rows, "final_rows": len(df), "steps": steps}, f, indent=2, ensure_ascii=False)
+
+    lines = [
+        "# Data Cleaning Report - Dirty Financial Transactions",
+        "",
+        f"- **Generated (UTC):** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}",
+        f"- **Raw source:** `{raw_path}` ({raw_rows:,} rows, 8 columns)",
+        f"- **Cleaned output:** `{parquet_out}` ({len(df):,} rows, {len(df.columns)} columns)",
+        f"- **Cleaning steps:** {len(steps)}",
+        "",
+        "## Summary of cleaning steps",
+        "",
+        "| Step | Action | Rows after | Key impact |",
+        "|---:|---|---:|---|",
+    ]
+    for s in steps:
+        lines.append(f"| {s['step']} | {s['title']} | {s['rows']:,} | {s['impact']} |")
+    lines += ["", "## Step-by-step details", ""]
+    for s in steps:
+        lines += [
+            f"### Step {s['step']}: {s['title']}",
+            f"- **Problem:** {s['problem']}",
+            f"- **Impact:** {s['impact']}",
+            f"- **Fix:** {s['fix']}",
+            f"- **Nuance / decision:** {s['nuance']}",
+        ]
+        if s["examples"]:
+            lines.append("- **Examples (raw -> clean):** " + "; ".join(f"`{e['raw']}` -> `{e['clean']}`" for e in s["examples"]))
+        lines += ["", "```python", s["code"], "```", ""]
+    with open(report_out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+    return df, steps
+
+
+if __name__ == "__main__":
+    cleaned_df, all_steps = run_cleaning_pipeline()
+    print(f"Pipeline completed. Rows: {len(cleaned_df)}, Columns: {len(cleaned_df.columns)}, Steps: {len(all_steps)}")
